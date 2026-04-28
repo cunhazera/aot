@@ -1,62 +1,121 @@
-# aot
+# Java AOT Benchmark
 
-This project uses Quarkus, the Supersonic Subatomic Java Framework.
+A Quarkus REST API designed to benchmark **Java 25 Ahead-of-Time compilation** (Project Leyden). The app is intentionally heavy at startup — multiple CDI beans, Jackson mapper instances, REST client proxies, search indexes, and analytics computed at boot — so the difference between a cold JVM and an AOT-warmed JVM is clearly visible.
 
-If you want to learn more about Quarkus, please visit its website: <https://quarkus.io/>.
+## What this tests
 
-## Running the application in dev mode
+Three JDK 25 features:
 
-You can run your application in dev mode that enables live coding using:
+- **JEP 514** — AOT cache stores loaded/verified/linked classes so subsequent runs skip that work entirely
+- **JEP 515** — AOT method profiling saves JIT compilation profiles from a training run so the JIT starts optimized
+- **JEP 519** — Compact Object Headers reduces per-object memory overhead from 96 bits to 64 bits
 
-```shell script
-./gradlew quarkusDev
+## Prerequisites
+
+- JDK 25+
+- Docker (for the containerized AOT workflow)
+
+---
+
+## Running without AOT
+
+### Locally
+
+```bash
+./gradlew build -x test
+java -jar build/quarkus-app/quarkus-run.jar
 ```
 
-> **_NOTE:_**  Quarkus now ships with a Dev UI, which is available in dev mode only at <http://localhost:8080/q/dev/>.
+### Docker
 
-## Packaging and running the application
-
-The application can be packaged using:
-
-```shell script
-./gradlew build
+```bash
+./gradlew build -x test
+docker build -f src/main/docker/Dockerfile.jvm -t quarkus/aot-baseline .
+docker run -i --rm -p 8080:8080 quarkus/aot-baseline
 ```
 
-It produces the `quarkus-run.jar` file in the `build/quarkus-app/` directory.
-Be aware that it’s not an _über-jar_ as the dependencies are copied into the `build/quarkus-app/lib/` directory.
+---
 
-The application is now runnable using `java -jar build/quarkus-app/quarkus-run.jar`.
+## Running with AOT
 
-If you want to build an _über-jar_, execute the following command:
+The AOT workflow has two phases: a **training run** that exercises the app and writes a cache file (`app.aot`), then a **runtime run** that consumes it. The `Dockerfile.jvm-aot` handles both in a multi-stage build.
 
-```shell script
-./gradlew build -Dquarkus.package.jar.type=uber-jar
+### Docker (recommended)
+
+```bash
+./gradlew build -x test
+docker build -f src/main/docker/Dockerfile.jvm-aot -t quarkus/aot .
+docker run -i --rm -p 8080:8080 quarkus/aot
 ```
 
-The application, packaged as an _über-jar_, is now runnable using `java -jar build/*-runner.jar`.
+The training stage starts the app with `-XX:AOTCacheOutput`, hits every endpoint to build JIT profiles, then shuts down cleanly so the cache is flushed to disk. The runtime stage starts with `-XX:AOTCache` pointing at that file.
 
-## Creating a native executable
+### Locally (manual)
 
-You can create a native executable using:
+**Step 1 — training run** (writes `app.aot`, then stop with Ctrl+C once started):
 
-```shell script
-./gradlew build -Dquarkus.native.enabled=true
+```bash
+java -XX:AOTCacheOutput=app.aot \
+     -XX:+UseCompactObjectHeaders \
+     -Xms128m -Xmx512m \
+     -Dquarkus.http.host=0.0.0.0 \
+     -Djava.util.logging.manager=org.jboss.logmanager.LogManager \
+     -jar build/quarkus-app/quarkus-run.jar
 ```
 
-Or, if you don't have GraalVM installed, you can run the native executable build in a container using:
+**Step 2 — warm up endpoints** (while the training run is live):
 
-```shell script
-./gradlew build -Dquarkus.native.enabled=true -Dquarkus.native.container-build=true
+```bash
+curl http://localhost:8080/books
+curl http://localhost:8080/books/1
+curl "http://localhost:8080/books?genre=Programming"
+curl "http://localhost:8080/books/search?q=java"
+curl http://localhost:8080/books/analytics
+curl http://localhost:8080/books/stats
+curl http://localhost:8080/books/export
+curl http://localhost:8080/q/health
 ```
 
-You can then execute your native executable with: `./build/aot-1.0.0-SNAPSHOT-runner`
+Stop the training run (Ctrl+C). The cache is written on shutdown.
 
-If you want to learn more about building native executables, please consult <https://quarkus.io/guides/gradle-tooling>.
+**Step 3 — runtime with cache**:
 
-## Provided Code
+```bash
+java -XX:AOTCache=app.aot \
+     -XX:+UseCompactObjectHeaders \
+     -Xms128m -Xmx512m \
+     -Dquarkus.http.host=0.0.0.0 \
+     -Djava.util.logging.manager=org.jboss.logmanager.LogManager \
+     -jar build/quarkus-app/quarkus-run.jar
+```
 
-### REST
+---
 
-Easily start your REST Web Services
+## Measuring startup time
 
-[Related guide section...](https://quarkus.io/guides/getting-started-reactive#reactive-jax-rs-resources)
+Quarkus prints startup time on every boot:
+
+```
+started in 2.631s (Quarkus 2.301s, JVM 0.330s)
+```
+
+Run each variant a few times and compare the `started in` value. The AOT run should be noticeably faster because class loading, verification, linking, and JIT compilation of hot methods are restored from cache instead of repeated from scratch.
+
+---
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/books` | List all books (filter by `author`, `genre`, `year`) |
+| GET | `/books/{id}` | Get book by ID |
+| POST | `/books` | Create a book |
+| PUT | `/books/{id}` | Update a book |
+| DELETE | `/books/{id}` | Delete a book |
+| GET | `/books/search?q=` | Full-text search (inverted index) |
+| GET | `/books/analytics` | Pre-computed stats, percentiles, genre matrix |
+| GET | `/books/stats` | Aggregated counts and average rating |
+| GET | `/books/audit` | Recent audit log |
+| GET | `/books/export` | Export catalog as JSON |
+| GET | `/q/health` | Health check |
+| GET | `/hello/hey` | Greeting |

@@ -36,13 +36,26 @@ RUN java -XX:AOTCacheOutput=/deployments/app.aot \
       curl -sf http://localhost:8080/books > /dev/null 2>&1 && break || sleep 1; \
     done && \
     echo "Warming up endpoints..." && \
-    curl -sf http://localhost:8080/books                      > /dev/null && \
-    curl -sf http://localhost:8080/books/1                    > /dev/null && \
-    curl -sf "http://localhost:8080/books?genre=Programming"  > /dev/null && \
-    curl -sf "http://localhost:8080/books?author=Martin"      > /dev/null && \
-    curl -sf http://localhost:8080/books/stats                > /dev/null && \
-    curl -sf http://localhost:8080/books/export               > /dev/null && \
-    curl -sf http://localhost:8080/hello/hey                  > /dev/null && \
+    curl -sf http://localhost:8080/books                                   > /dev/null && \
+    curl -sf http://localhost:8080/books/1                                 > /dev/null && \
+    curl -sf "http://localhost:8080/books?genre=Programming"               > /dev/null && \
+    curl -sf "http://localhost:8080/books?author=Martin"                   > /dev/null && \
+    curl -sf http://localhost:8080/books/stats                             > /dev/null && \
+    curl -sf http://localhost:8080/books/export                            > /dev/null && \
+    curl -sf "http://localhost:8080/books/search?q=java"                   > /dev/null && \
+    curl -sf "http://localhost:8080/books/search?q=clean+code"             > /dev/null && \
+    curl -sf http://localhost:8080/books/analytics                         > /dev/null && \
+    curl -sf http://localhost:8080/books/audit                             > /dev/null && \
+    curl -sf http://localhost:8080/q/health                                > /dev/null && \
+    curl -sf http://localhost:8080/q/health/live                           > /dev/null && \
+    curl -sf http://localhost:8080/q/health/ready                          > /dev/null && \
+    curl -sf -X POST http://localhost:8080/books \
+         -H 'Content-Type: application/json' \
+         -d '{"title":"AOT Test","author":"JVM","year":2025,"genre":"Programming","price":0.00,"rating":5.0}' > /dev/null && \
+    curl -sf -X PUT http://localhost:8080/books/1 \
+         -H 'Content-Type: application/json' \
+         -d '{"title":"Effective Java","author":"Joshua Bloch","year":2018,"genre":"Programming","price":45.99,"rating":4.8}' > /dev/null && \
+    curl -sf http://localhost:8080/hello/hey                               > /dev/null && \
     echo "Training done, stopping app to flush cache..." && \
     kill -15 $APP_PID; \
     wait $APP_PID; \
