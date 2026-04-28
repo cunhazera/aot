@@ -1,0 +1,21 @@
+package com.cunha;
+
+import io.quarkus.logging.Log;
+import io.smallrye.common.annotation.RunOnVirtualThread;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+
+@Path("/hello")
+@RunOnVirtualThread
+public class GreetingResource {
+
+    @GET
+    @Produces(MediaType.TEXT_PLAIN)
+    @Path("hey")
+    public String hello2() {
+        Log.infof("GET /hey — thread: %s", Thread.currentThread().getName());
+        return "Hello from Quarkus REST";
+    }
+}

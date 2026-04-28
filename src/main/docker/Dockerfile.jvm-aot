@@ -1,0 +1,78 @@
+# Build the image:
+#   ./gradlew build -x test
+#   docker build -f src/main/docker/Dockerfile.jvm-aot -t quarkus/aot-jvm-aot .
+#
+# Run:
+#   docker run -i --rm -p 8080:8080 quarkus/aot-jvm-aot
+
+# ── Stage 1: training ────────────────────────────────────────────────────────
+# Same base image as the runtime stage so the JDK binary, glibc version,
+# and library paths are identical. The AOT cache encodes those paths, so
+# a mismatch causes the JVM to silently ignore the cache at runtime.
+FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24 AS trainer
+
+COPY --chown=185 build/quarkus-app/lib/      /deployments/lib/
+COPY --chown=185 build/quarkus-app/*.jar     /deployments/
+COPY --chown=185 build/quarkus-app/app/      /deployments/app/
+COPY --chown=185 build/quarkus-app/quarkus/  /deployments/quarkus/
+
+WORKDIR /deployments
+
+# JEP 514: single-command AOT cache creation.
+# Run as root so we can write to /deployments, then fix ownership afterward.
+USER root
+RUN java -XX:AOTCacheOutput=/deployments/app.aot \
+         -XX:+UseCompactObjectHeaders \
+         -XX:MetaspaceSize=128m \
+         -XX:MaxMetaspaceSize=256m \
+         -Xms128m \
+         -Xmx512m \
+         -Dquarkus.http.host=0.0.0.0 \
+         -Djava.util.logging.manager=org.jboss.logmanager.LogManager \
+         -jar /deployments/quarkus-run.jar & \
+    APP_PID=$! && \
+    echo "Waiting for application to start..." && \
+    for i in $(seq 30); do \
+      curl -sf http://localhost:8080/books > /dev/null 2>&1 && break || sleep 1; \
+    done && \
+    echo "Warming up endpoints..." && \
+    curl -sf http://localhost:8080/books                      > /dev/null && \
+    curl -sf http://localhost:8080/books/1                    > /dev/null && \
+    curl -sf "http://localhost:8080/books?genre=Programming"  > /dev/null && \
+    curl -sf "http://localhost:8080/books?author=Martin"      > /dev/null && \
+    curl -sf http://localhost:8080/books/stats                > /dev/null && \
+    curl -sf http://localhost:8080/books/export               > /dev/null && \
+    curl -sf http://localhost:8080/hello/hey                  > /dev/null && \
+    echo "Training done, stopping app to flush cache..." && \
+    kill -15 $APP_PID; \
+    wait $APP_PID; \
+    echo "AOT cache written." && \
+    chown 185:185 /deployments/app.aot
+
+# ── Stage 2: runtime ─────────────────────────────────────────────────────────
+FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24
+
+ENV LANGUAGE='en_US:en'
+
+COPY --chown=185 build/quarkus-app/lib/      /deployments/lib/
+COPY --chown=185 build/quarkus-app/*.jar     /deployments/
+COPY --chown=185 build/quarkus-app/app/      /deployments/app/
+COPY --chown=185 build/quarkus-app/quarkus/  /deployments/quarkus/
+
+# Copy the AOT cache produced in the training stage
+COPY --chown=185 --from=trainer /deployments/app.aot /deployments/app.aot
+
+EXPOSE 8080
+USER 185
+
+ENV JAVA_OPTS_APPEND="-Dquarkus.http.host=0.0.0.0 \
+    -Djava.util.logging.manager=org.jboss.logmanager.LogManager \
+    -XX:AOTCache=/deployments/app.aot \
+    -XX:+UseCompactObjectHeaders \
+    -XX:MetaspaceSize=128m \
+    -XX:MaxMetaspaceSize=256m \
+    -Xms128m \
+    -Xmx512m"
+ENV JAVA_APP_JAR="/deployments/quarkus-run.jar"
+
+ENTRYPOINT [ "/opt/jboss/container/java/run/run-java.sh" ]
